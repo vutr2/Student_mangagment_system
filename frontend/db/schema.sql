@@ -21,6 +21,7 @@ CREATE TABLE centers (
                     CHECK (status IN ('active', 'suspended')),
   trial_ends_at   DATE,
   period_end      DATE,   -- paid-plan expiry; set/extended by billing on successful payment
+  enabled_features JSONB NOT NULL DEFAULT '[]'::jsonb,  -- whitelist keys, see src/lib/features.js
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -548,3 +549,6 @@ INSERT INTO classes (center_id, name, level, teacher_id, course_type, schedule_t
 -- );
 -- CREATE INDEX idx_center_payments_center ON center_payments(center_id);
 -- CREATE INDEX idx_center_payments_order  ON center_payments(order_id);
+--
+-- -- AI Center Configurator. Run separately, after the Sprint 1 migration above.
+-- ALTER TABLE centers ADD COLUMN enabled_features JSONB NOT NULL DEFAULT '[]'::jsonb;

@@ -5,7 +5,9 @@ Bạn là kỹ sư triển khai sản phẩm này. Đọc hết spec rồi mới
 ## Mục tiêu
 Lấy codebase hiện tại của app quản lý học viên WorldLink và biến thành **một webapp multi-tenant bán subscription** cho nhiều trung tâm ngoại ngữ Việt Nam.
 
-Không phải: generate app riêng cho từng trung tâm, không white-label bằng cách clone repo, không dùng AI để khách tự "build app".
+Không phải: generate app riêng cho từng trung tâm, không white-label bằng cách clone repo.
+
+**Cập nhật 2026-08-29** — quyết định "KHÔNG AI" đã bị đảo ngược có chủ ý (xác nhận trực tiếp từ founder). Xem mục "AI Center Configurator" bên dưới. Vẫn giữ nguyên: KHÔNG generate app riêng / KHÔNG code riêng per-tenant — AI chỉ được gọi qua một tập tool cố định, hẹp, để sửa state (branding, bật/tắt module) trong CÙNG MỘT app dùng chung. AI không bao giờ sinh code, sinh trang mới, hay chạy SQL tự do.
 
 Một codebase, một deploy, nhiều `center_id`. Trung tâm đăng ký → có workspace riêng (data isolated) → dùng sẵn chức năng quản lý học viên.
 
@@ -25,7 +27,8 @@ Repo mới (nơi bạn làm việc): fork/copy từ `student_management`. Giữ 
 ## Quyết định đã chốt — KHÔNG ĐỔI
 - KHÔNG Clerk, KHÔNG Auth0, KHÔNG NextAuth, KHÔNG Supabase Auth. Giữ username + bcrypt + JWT.
 - KHÔNG module pháp lý / thuế / hóa đơn điện tử / chữ ký số.
-- KHÔNG Zalo OA, KHÔNG AI, KHÔNG mobile app ở phase 1–2.
+- KHÔNG Zalo OA, KHÔNG mobile app ở phase 1–2.
+- AI: CHỈ dùng cho "AI Center Configurator" (xem mục riêng bên dưới). Không dùng AI ở bất kỳ chỗ nào khác (không AI chấm điểm, không AI viết nhận xét GV, không AI generate code/app).
 - KHÔNG Stripe. Thu tiền sau (PayOS / SePay / chuyển khoản). Phase 1 chỉ có `plan` + `trial_ends_at` + `status`.
 - KHÔNG per-seat theo số học viên.
 - Một user staff giai đoạn đầu thuộc ĐÚNG 1 center. Chưa làm `center_memberships` (1 GV 2 trung tâm).
@@ -41,6 +44,7 @@ Trung tâm ngoại ngữ (và sau này trung tâm du học) trả tháng để c
 - Timecard GV, banner, thông báo, audit log, sub-admin permissions
 - Import Excel học viên / lớp
 - White-label nhẹ: tên trung tâm, logo, màu, slug
+- AI Center Configurator: chat để đổi branding + bật/tắt module (xem mục riêng)
 
 Điểm IELTS 0–9 đang hardcode. Phase 1 giữ nguyên (đối tượng chính là trung tâm Anh ngữ). Đừng generalize scoring engine lúc này.
 
@@ -92,6 +96,31 @@ Helper server: `getSession()` đọc cookie, verify JWT, trả user. Mọi route
 
 Center bị `suspended` hoặc `trial` hết hạn → staff/học viên không login được (trừ super_admin). Message rõ: liên hệ gia hạn.
 
+## AI Center Configurator (mới, 2026-08-29)
+Mục tiêu: admin trung tâm không rành công nghệ có thể chat để cấu hình workspace của họ (branding + bật/tắt module), thay vì tự mò form. **Đây KHÔNG PHẢI AI generate app** — AI chỉ được phép gọi một tập tool cố định, mỗi tool là một update an toàn, có validate, scoped theo `center_id` của người chat (không khác gì admin tự bấm form, chỉ là qua chat).
+
+Tool cố định AI được gọi (không thêm tool ngoài danh sách này khi chưa hỏi lại):
+- `update_branding(name?, primary_color?, logo_url?)` — sửa `centers.name/primary_color/logo_url`. Không cho sửa `slug` (khoá sau khi set, theo Sprint 2).
+- `set_feature_enabled(feature, enabled)` — bật/tắt 1 phần tử trong `centers.enabled_features`. `feature` phải nằm trong whitelist cố định (xem `FEATURE_KEYS` trong code), reject nếu không khớp.
+- `get_center_state()` — đọc lại state hiện tại để AI trả lời đúng, không đoán.
+
+AI KHÔNG được: chạy SQL, sinh file/code, tạo route mới, đổi role user, đổi center khác ngoài center của người đang chat, đổi `slug`/`plan`/`status` (những field đó do billing/super_admin quản lý).
+
+Data model thêm:
+```sql
+ALTER TABLE centers ADD COLUMN enabled_features JSONB NOT NULL DEFAULT '[]'::jsonb;
+```
+`FEATURE_KEYS` (whitelist, định nghĩa trong `src/lib/features.js`): `fee_tracking`, `timecards`, `banners`, `sub_admins`. Các module lõi (học viên/lớp/điểm danh/điểm số/cổng phụ huynh) luôn bật, không nằm trong danh sách tắt được.
+
+**Kiến trúc 2 agent (cập nhật 2026-08-29, theo yêu cầu founder)** — không chỉ 1 model:
+- **Agent 1 — Claude** (`src/lib/aiConfigurator.js`): agent hội thoại chính, nói chuyện với admin, gọi Anthropic Messages API trực tiếp (không qua SDK bên thứ 3), model `claude-sonnet-5`, dùng tool use. Đề xuất tool call, KHÔNG tự thực thi ngay.
+- **Agent 2 — DeepSeek** (`src/lib/deepseekVerifier.js`): lớp kiểm duyệt độc lập. Mọi tool **mutating** (`update_branding`, `set_feature_enabled`) Claude đề xuất đều phải qua DeepSeek xác minh (đúng ý admin + an toàn) TRƯỚC khi chạy thật. `get_center_state` là read-only, bỏ qua bước này. Gọi DeepSeek's chat completions API (tương thích OpenAI), model `deepseek-chat`, `response_format: json_object` để ép trả JSON `{approved, reason}`.
+- **Fail closed bắt buộc**: verifier lỗi (thiếu key, network lỗi, response sai định dạng) = `approved: false`, KHÔNG bao giờ coi lỗi verifier là "bỏ qua bước xác minh rồi chạy luôn". Xem `SePay IPN` route để đối chiếu cùng nguyên tắc fail-closed đã áp dụng trước đó.
+- Claude nhận lại kết quả xác minh (approved/rejected + lý do) như một tool_result bình thường, tự giải thích cho admin — không có cơ chế "thử lại tự động" ở phase này.
+- Cần cả `ANTHROPIC_API_KEY` và `DEEPSEEK_API_KEY` trong `.env.local`, không hardcode, không commit. Thiếu 1 trong 2 → tính năng mutating bị chặn hoàn toàn (đọc state vẫn chạy được vì không cần verify).
+
+Không lưu lịch sử chat vào DB ở phase này (đơn giản, tránh rủi ro lưu data nhạy cảm) — chat state sống trong React state của trang, mất khi refresh.
+
 ## Bug schema nên sửa khi migrate (đừng quên)
 1. `attendance` hiện `UNIQUE(student_id, date)` — sai khi học 2 lớp/ngày. Đổi thành unique `(center_id, student_id, class_id, date)` hoặc gắn `session_id`. Phải migrate data cũ.
 2. Branding hardcode WorldLink: `frontend/src/app/layout.jsx` metadata, logo `public/logo.jpg` + `dashboard_logo.png`. Đổi thành lấy từ `centers`.
@@ -121,8 +150,9 @@ Login multi-tenant:
 7. Smoke test: 2 center trên 1 DB, admin A không thấy học viên center B.
 
 ### Sprint 2 — bán được
-- Landing đơn giản + form đăng ký trung tâm (tạo center + user admin, trial 14 ngày).
-- Trang settings trung tâm: tên, slug (khóa sau khi set), logo, màu.
+- Landing đơn giản + form đăng ký trung tâm (tạo center + user admin, trial 14 ngày). — ĐÃ XONG
+- Trang settings trung tâm: tên, slug (khóa sau khi set), logo, màu, bật/tắt module.
+- AI Center Configurator: chat panel trên trang settings, gọi tool cố định ở trên.
 - Banner hết trial / suspended.
 - Super-admin list centers (status, plan, trial_ends_at).
 

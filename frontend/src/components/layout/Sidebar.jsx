@@ -20,6 +20,7 @@ const ROLE_LINKS = {
     { label: 'Duyệt nhận xét', href: '/admin/score-feedback' },
     { label: 'Nhật ký HĐ', href: '/admin/audit-logs' },
     { label: 'Gói dịch vụ', href: '/admin/billing' },
+    { label: 'Cài đặt trung tâm', href: '/admin/settings' },
   ],
   teacher: [
     { label: 'Nhập điểm', href: '/teacher' },
